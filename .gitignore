@@ -7,3 +7,5 @@ assets/pack.js
 assets/polyhaven/
 *.zip
 .DS_Store
+# Raw Sketchfab downloads (guns, optics): the game only reads assets/guns/
+assets/sketchfab/

@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>BREACHLINE: gun converter</title>
+<style>body{background:#111;color:#ddd;font:13px/1.5 ui-monospace,monospace;padding:16px;margin:0}h1{font-size:16px;margin:0 0 6px}.ok{color:#7d7}.bad{color:#f77}
+.slot{display:inline-block;vertical-align:top;margin:0 12px 14px 0;background:#1b1b1b;padding:8px;border-radius:6px}canvas{display:block;background:#2a2d31;cursor:crosshair}
+button{background:#333;color:#ddd;border:1px solid #555;border-radius:4px;padding:2px 7px;margin:3px 3px 0 0;font:12px monospace;cursor:pointer}button:hover{background:#444}
+.meshes{max-height:90px;overflow:auto;font-size:11px;margin-top:4px}label{display:block;white-space:nowrap}#save{font-size:14px;padding:5px 14px;background:#2d5a2d}</style>
+<script type="importmap">{"imports":{"three":"https://unpkg.com/three@0.160.0/build/three.module.js","three/addons/":"https://unpkg.com/three@0.160.0/examples/jsm/"}}</script>
+</head><body>
+<h1>Sketchfab guns and sights (assets/sketchfab/guns/&lt;slot&gt;/, assets/sketchfab/optics/&lt;dot|acog&gt;/) → assets/guns/</h1>
+<div>Slots: carbine, dmr, smg, shotgun, pistol. Each gun is turned so the barrel points forward, scaled to a real length and lined up on its grip.
+Check each side view: <b style="color:#f55">red</b> = muzzle, <b style="color:#5af">blue</b> = right hand (grip), <b style="color:#5d5">green</b> = left hand, grey line = top of the receiver.
+Click to move the grip, shift-click to move the left hand. Untick parts you don't want (a built-in scope, hands, a stand).</div>
+<p><button id="save">Save all</button> <span id="msg"></span></p>
+<div id="slots"></div><pre id="log"></pre>
+<script type="module">
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js';
+import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
+const logEl=document.getElementById('log');const log=(t,c='')=>{logEl.innerHTML+=`<span class="${c}">${t}</span>\n`;};
+// overall length in metres, and where the hands usually are, as a fraction of the length from the muzzle
+const SLOTS={carbine:{len:.9,grip:.66,fore:.32},dmr:{len:1.08,grip:.66,fore:.33},smg:{len:.68,grip:.6,fore:.25},shotgun:{len:1.02,grip:.66,fore:.33},pistol:{len:.2,grip:.8,fore:.8},
+  // sights: assets/sketchfab/optics/<dot|acog>/ → assets/guns/optic_<dot|acog>.glb, centred on their sight line
+  optic_dot:{len:.09,optic:1,dir:'optics/dot'},optic_acog:{len:.16,optic:1,dir:'optics/acog'}};
+const src=slot=>'../assets/sketchfab/'+(SLOTS[slot].dir||'guns/'+slot);
+const R=new THREE.WebGLRenderer({antialias:true,preserveDrawingBuffer:true});R.setSize(520,260);R.outputColorSpace=THREE.SRGBColorSpace;
+const scene=new THREE.Scene();scene.add(new THREE.HemisphereLight(0xffffff,0x444444,2.2));const dl=new THREE.DirectionalLight(0xffffff,2);dl.position.set(2,3,1);scene.add(dl);
+const S={};// slot -> state
+// Sketchfab's glTF download has a license.txt: keep its title, author and license with the gun so the game can credit it
+async function credit(slot){try{const r=await fetch(src(slot)+'/license.txt');if(!r.ok)return '';const t=await r.text();
+  const f=k=>{const m=t.match(new RegExp('\\*\\s*'+k+':\\s*([^\\n]+)','i'));return m?m[1].replace(/\s*\(https?:[^)]*\)/g,'').trim():'';};
+  const title=f('title'),author=f('author'),lic=f('license type');return title?`"${title}" by ${author} (${lic}, sketchfab.com)`:'';}catch(e){return '';}}
+// older Sketchfab exports keep colours in KHR_materials_pbrSpecularGlossiness, which three.js no longer reads (they load white): convert them
+function specGloss(g){const json=g.parser.json;let n=0;
+  g.scene.traverse(o=>{if(!o.isMesh)return;for(const m of [].concat(o.material)){const a=g.parser.associations.get(m);const i=a&&a.materials;if(i===undefined)continue;
+    const sg=((json.materials[i]||{}).extensions||{}).KHR_materials_pbrSpecularGlossiness;if(!sg||m.userData.sg)continue;m.userData.sg=1;n++;
+    const d=sg.diffuseFactor||[1,1,1,1],sp=sg.specularFactor||[1,1,1],gl=sg.glossinessFactor!==undefined?sg.glossinessFactor:1;
+    m.color.setRGB(d[0],d[1],d[2]);m.roughness=Math.min(1,Math.max(.05,1-gl));const spec=(sp[0]+sp[1]+sp[2])/3;m.metalness=Math.min(1,Math.max(0,(spec-.15)/.6));
+    if(d[3]<1){m.transparent=true;m.opacity=d[3];}}});
+  if(n)log(`converted ${n} specular-glossiness materials`);}
+function loadGLTF(u){return new Promise((res,rej)=>new GLTFLoader().load(u,res,undefined,rej));}
+async function init(){
+  for(const slot of Object.keys(SLOTS)){
+    let g;try{g=await loadGLTF(src(slot)+'/scene.gltf');}catch(e){log(`${slot}: no ${src(slot).slice(3)}/scene.gltf`,'bad');continue;}
+    specGloss(g);g.scene.updateMatrixWorld(true);const parts=[];
+    g.scene.traverse(o=>{if(!o.isMesh)return;const geo=o.geometry.clone();geo.applyMatrix4(o.matrixWorld);for(const k of Object.keys(geo.attributes))if(!['position','normal','uv'].includes(k))geo.deleteAttribute(k);
+      parts.push({name:o.name||('part'+parts.length),geo,mat:o.material,on:true});});
+    loose(parts,slot);S[slot]={parts,flipEnds:false,flipUp:false,roll:0,grip:null,fore:null,credit:await credit(slot)};if(!S[slot].credit)log(`${slot}: no license.txt next to scene.gltf: add the author and license by hand (CC-BY needs credit)`,'bad');auto(slot);addUI(slot);draw(slot);
+  }
+  if(!Object.keys(S).length)log('No guns found. Download each gun from Sketchfab as glTF and unzip it into assets/sketchfab/guns/<slot>/.','bad');
+}
+// work out the barrel axis and which way is up from the vertices
+function loose(parts,slot){// untick parts that don't touch the gun (spare shells, a stand): grow a cluster from the biggest part
+  const bx=parts.map(p=>{p.geo.computeBoundingBox();return p.geo.boundingBox.clone();});const all=new THREE.Box3();bx.forEach(b=>all.union(b));const pad=all.getSize(new THREE.Vector3()).length()*.01;
+  let big=0;parts.forEach((p,i)=>{if(p.geo.attributes.position.count>parts[big].geo.attributes.position.count)big=i;});
+  const inC=new Set([big]),cl=bx[big].clone();let grew=true;while(grew){grew=false;parts.forEach((p,i)=>{if(!inC.has(i)&&bx[i].clone().expandByScalar(pad).intersectsBox(cl)){inC.add(i);cl.union(bx[i]);grew=true;}});}
+  parts.forEach((p,i)=>{if(!inC.has(i)){p.on=false;log(`${slot}: left out ${p.name}, which doesn't touch the gun (tick it to keep it)`);}});}
+function verts(st){// triangle corners, three per triangle
+  const v=[];for(const p of st.parts)if(p.on){const a=p.geo.attributes.position,ix=p.geo.index,n=ix?ix.count:a.count;for(let k=0;k<n;k++){const i=ix?ix.getX(k):k;v.push(new THREE.Vector3(a.getX(i),a.getY(i),a.getZ(i)));}}return v;}
+function slices(P,z0,L,N){// lowest and highest point of the gun in each slice along the barrel, from the triangles that cross it
+  const lo=new Array(N).fill(1e9),hi=new Array(N).fill(-1e9);for(let t=0;t+2<P.length;t+=3){const a=P[t],b=P[t+1],c=P[t+2];
+    const i0=Math.max(0,Math.floor((Math.min(a.z,b.z,c.z)-z0)/L*N)),i1=Math.min(N-1,Math.floor((Math.max(a.z,b.z,c.z)-z0)/L*N)),y0=Math.min(a.y,b.y,c.y),y1=Math.max(a.y,b.y,c.y);
+    for(let i=i0;i<=i1;i++){if(y0<lo[i])lo[i]=y0;if(y1>hi[i])hi[i]=y1;}}return {lo,hi};}
+function auto(slot){const st=S[slot];const v=verts(st);const bb=new THREE.Box3().setFromPoints(v),sz=bb.getSize(new THREE.Vector3());
+  const ax=[0,1,2].sort((a,b)=>sz.getComponent(b)-sz.getComponent(a));st.axL=ax[0];st.axH=ax[1];st.flipEnds=false;st.flipUp=false;st.roll=0;st.grip=st.fore=null;
+  // the grip and magazine hang below the bore, so most vertices sit above the middle of the box
+  let m=basis(st),c=new THREE.Box3().setFromPoints(v.map(p=>p.clone().applyMatrix4(m))).getCenter(new THREE.Vector3());
+  const ys=v.map(p=>p.clone().applyMatrix4(m).y).sort((a,b)=>a-b);if(ys[ys.length>>1]<c.y)st.flipUp=true;
+  // the muzzle end is thinner than the stock (or the grip, on a pistol)
+  m=basis(st);const P=v.map(p=>p.clone().applyMatrix4(m)),b2=new THREE.Box3().setFromPoints(P),L=b2.max.z-b2.min.z;
+  const {lo,hi}=slices(P,b2.min.z,L,40),ext=(i0,i1)=>{let a=1e9,b=-1e9;for(let i=i0;i<i1;i++){a=Math.min(a,lo[i]);b=Math.max(b,hi[i]);}return b-a;};
+  if(ext(0,5)>ext(35,40))st.flipEnds=true;
+  if(SLOTS[slot].optic)autoOptic(slot,v);
+}
+function autoOptic(slot,v){const st=S[slot];st.flipEnds=st.flipUp=false;glass(slot);
+  const prof=()=>{const P=v.map(p=>p.clone().applyMatrix4(basis(st))),b=new THREE.Box3().setFromPoints(P);return slices(P,b.min.z,b.max.z-b.min.z,40);};
+  // the slimmest slice is bare tube: its middle is the sight line. The mount sticks out farthest from it, so that side is down
+  let {lo,hi}=prof(),k=-1;for(let i=0;i<40;i++)if(lo[i]<1e8&&(k<0||hi[i]-lo[i]<hi[k]-lo[k]))k=i;const c=(lo[k]+hi[k])/2;
+  if(Math.max(...hi)-c>c-Math.min(...lo.filter(x=>x<1e8)))st.flipUp=true;
+  // the objective (front) ring stands taller than the eyepiece: compare the tops only, the mount can run to either end
+  ({lo,hi}=prof());const top=(i0,i1)=>Math.max(...hi.slice(i0,i1));if(top(35,40)>top(0,5))st.flipEnds=true;}
+const GLASS=new THREE.MeshStandardMaterial({name:'lens',color:0x9fc4d8,roughness:.05,metalness:.3,transparent:true,opacity:.18,depthWrite:false});
+function glass(slot){// lenses must be see-through: by name, or a thin plate across the sight line
+  const st=S[slot],m=basis(st),all=new THREE.Box3();const bx=st.parts.map(p=>{const b=new THREE.Box3().setFromBufferAttribute(p.geo.attributes.position).applyMatrix4(m);all.union(b);return b;});const W=all.getSize(new THREE.Vector3());
+  st.parts.forEach((p,i)=>{const z=bx[i].getSize(new THREE.Vector3()),nm=(p.name+' '+[].concat(p.mat).map(x=>x.name).join(' ')).toLowerCase();
+    const plate=z.z<.2*Math.min(z.x,z.y)&&z.x>.3*W.x&&z.y>.15*W.y;if(/glass|lens|reflect/.test(nm)||plate){if(p.mat!==GLASS){p.orig=p.mat;p.mat=GLASS;log(`${slot}: ${p.name} is a lens: made see-through`);}}});}
+function basis(st){// rotation taking the model's long axis to -Z and its height axis to +Y
+  const e=[new THREE.Vector3(1,0,0),new THREE.Vector3(0,1,0),new THREE.Vector3(0,0,1)];
+  let zA=e[st.axL].clone().multiplyScalar(st.flipEnds?1:-1),yA=e[st.axH].clone().multiplyScalar(st.flipUp?-1:1);
+  for(let i=0;i<st.roll;i++)yA=yA.clone().applyAxisAngle(zA,Math.PI/2);
+  const xA=yA.clone().cross(zA);const m=new THREE.Matrix4().makeBasis(xA,yA,zA);return m.invert();}
+// full transform: turn, scale to length, receiver top at y=0, grip at z=0
+function layoutOptic(slot){const st=S[slot],cfg=SLOTS[slot];const m=basis(st);const P=verts(st).map(p=>p.applyMatrix4(m));const bb=new THREE.Box3().setFromPoints(P);
+  const s=cfg.len/(bb.max.z-bb.min.z);P.forEach(p=>p.multiplyScalar(s));bb.min.multiplyScalar(s);bb.max.multiplyScalar(s);const L=bb.max.z-bb.min.z,cx=(bb.min.x+bb.max.x)/2,cz=(bb.min.z+bb.max.z)/2;
+  // sight line: the middle of the front (objective) ring, unless clicked
+  const N=40,{lo,hi}=slices(P,bb.min.z,L,N);let a=1e9,b=-1e9;for(let i=0;i<3;i++){a=Math.min(a,lo[i]);b=Math.max(b,hi[i]);}const axis=st.axisY!=null?st.axisY:(a+b)/2;
+  const T=new THREE.Matrix4().makeTranslation(-cx,-axis,-cz).multiply(new THREE.Matrix4().makeScale(s,s,s)).multiply(m);
+  return {T,axis,front:bb.min.z-cz,back:bb.max.z-cz,top:bb.max.y-axis,bottom:bb.min.y-axis,len:L};}
+function layout(slot){const st=S[slot],cfg=SLOTS[slot];const m=basis(st);const P=verts(st).map(p=>p.applyMatrix4(m));const bb=new THREE.Box3().setFromPoints(P);
+  const s=cfg.len/(bb.max.z-bb.min.z);P.forEach(p=>p.multiplyScalar(s));bb.min.multiplyScalar(s);bb.max.multiplyScalar(s);const L=bb.max.z-bb.min.z,cx=(bb.min.x+bb.max.x)/2;
+  const N=48,{lo,hi}=slices(P,bb.min.z,L,N);
+  const zc=i=>bb.min.z+(i+.5)/N*L;const mid=hi.slice(N*.25|0,N*.75|0).filter(x=>x>-1e9).sort((a,b)=>a-b);const rail=mid[mid.length>>1];
+  // right hand: the rearmost thing hanging well below the receiver, in front of the stock (the pistol grip, behind the magazine; on a stocked shotgun, the wrist)
+  let gi=Math.round(cfg.grip*N);if(slot!=='pistol'){const deep=i=>lo[i]<rail-.09,a=Math.round(.45*N),runs=[];
+    for(let i=a;i<N;i++)if(deep(i)){let j=i;while(j+1<N&&deep(j+1))j++;runs.push([i,j]);i=j;}
+    const free=runs.filter(r=>r[1]<N-2),run=free.length?free[free.length-1]:runs[runs.length-1];// a run reaching the back end is the stock
+    // a free run may be magazine + trigger guard + grip in one: the grip is its back end. A stock-only run: hold its front (the wrist)
+    if(run){const w=Math.max(1,Math.round(.035/(L/N)));gi=free.length?Math.max(run[0],run[1]-w):Math.min(run[1],run[0]+w);}}
+  const fi=Math.round(cfg.fore*N);
+  const grip=st.grip||[zc(gi),rail+(lo[gi]-rail)*.55],fore=st.fore||[zc(fi),Math.max(lo[Math.min(N-1,fi)],rail-.085)+.015];// under the handguard, never down a magazine
+  const T=new THREE.Matrix4().makeTranslation(-cx,-rail,-grip[0]).multiply(new THREE.Matrix4().makeScale(s,s,s)).multiply(m);
+  return {T,s,rail,grip,fore,muzzle:bb.min.z,top:bb.max.y,bottom:bb.min.y,len:L};}
+function addUI(slot){const d=document.createElement('div');d.className='slot';d.innerHTML=`<b>${slot}</b> <span class="info"></span><div class="cv"></div>
+  <button data-a="ends">flip ends</button><button data-a="up">flip upside down</button><button data-a="roll">roll 90°</button><button data-a="axis">next long axis</button><button data-a="auto">auto</button><div class="meshes"></div>`;
+  document.getElementById('slots').appendChild(d);const st=S[slot];st.el=d;const cv=document.createElement('canvas');cv.width=520;cv.height=260;d.querySelector('.cv').appendChild(cv);st.cv=cv;
+  d.querySelectorAll('button').forEach(b=>b.onclick=()=>{const a=b.dataset.a;if(a==='ends')st.flipEnds=!st.flipEnds;if(a==='up')st.flipUp=!st.flipUp;if(a==='roll')st.roll=(st.roll+1)%4;
+    if(a==='axis'){st.axL=(st.axL+1)%3;if(st.axH===st.axL)st.axH=(st.axH+1)%3;}if(a==='auto')auto(slot);st.grip=st.fore=st.axisY=null;draw(slot);});
+  const ml=d.querySelector('.meshes');st.parts.forEach(p=>{const l=document.createElement('label');l.innerHTML=`<input type="checkbox" checked> ${p.name} (${(p.geo.index?p.geo.index.count:p.geo.attributes.position.count)/3|0} tris)`;
+    l.firstChild.onchange=e=>{p.on=e.target.checked;st.grip=st.fore=null;draw(slot);};ml.appendChild(l);});
+  cv.onclick=e=>{const r=cv.getBoundingClientRect(),v=st.view;const z=-(v.x0+(e.clientX-r.left)/cv.width*(v.x1-v.x0)),y=v.y1-(e.clientY-r.top)/cv.height*(v.y1-v.y0);
+    if(SLOTS[slot].optic){st.axisY=y+layoutOptic(slot).axis;draw(slot);return;}// click: the sight line
+    const lay=layout(slot);// clicks are in laid-out space (grip at 0): store them in the same pre-grip space layout() uses
+    if(e.shiftKey)st.fore=[z+lay.grip[0],y+lay.rail];else st.grip=[z+lay.grip[0],y+lay.rail];draw(slot);};}
+function build(slot){if(SLOTS[slot].optic)return buildOptic(slot);const st=S[slot],lay=layout(slot),g=new THREE.Group();g.name=slot;
+  for(const p of st.parts)if(p.on){const geo=p.geo.clone().applyMatrix4(lay.T);g.add(new THREE.Mesh(mergeVertices(geo),p.mat));}
+  const r=v=>+v.toFixed(4);
+  g.userData={muzzle:r(lay.muzzle-lay.grip[0]),grip:[r(lay.grip[1]-lay.rail),0],fore:[r(lay.fore[1]-lay.rail),r(lay.fore[0]-lay.grip[0])],top:r(lay.top-lay.rail),bottom:r(lay.bottom-lay.rail),len:r(lay.len),credit:st.credit||''};
+  return g;}
+function buildOptic(slot){const st=S[slot],lay=layoutOptic(slot),g=new THREE.Group();g.name=slot;
+  for(const p of st.parts)if(p.on){const geo=p.geo.clone().applyMatrix4(lay.T);g.add(new THREE.Mesh(mergeVertices(geo),p.mat));}
+  const r=v=>+v.toFixed(4);g.userData={optic:1,front:r(lay.front),back:r(lay.back),top:r(lay.top),bottom:r(lay.bottom),len:r(lay.len),credit:st.credit||''};return g;}
+function draw(slot){const st=S[slot],g=build(slot),u=g.userData;const bb=new THREE.Box3().setFromObject(g),pad=.06*SLOTS[slot].len;
+  const yc=(bb.min.y+bb.max.y)/2,zc=(bb.min.z+bb.max.z)/2,span=Math.max(bb.max.z-bb.min.z+2*pad,2*(bb.max.y-bb.min.y+2*pad)),z0=zc-span/2,z1=zc+span/2,h=span/2;// 2:1 canvas
+  // seen from +X: the camera's right is world -Z, so the muzzle is on the right
+  const cam=new THREE.OrthographicCamera(-z1,-z0,yc+h/2,yc-h/2,-10,10);cam.position.set(5,0,0);cam.lookAt(0,0,0);st.view={x0:-z1,x1:-z0,y0:yc-h/2,y1:yc+h/2};
+  scene.add(g);const mk=(z,y,c)=>{const s=new THREE.Mesh(new THREE.SphereGeometry(SLOTS[slot].len*.018,12,8),new THREE.MeshBasicMaterial({color:c,depthTest:false}));s.position.set(0,y,z);s.renderOrder=9;scene.add(s);return s;};
+  const ms=u.optic?[mk(u.front,0,0xff5050)]:[mk(u.muzzle,0,0xff5050),mk(0,u.grip[0],0x50a0ff),mk(u.fore[1],u.fore[0],0x50dd50)];
+  const ln=new THREE.Mesh(new THREE.BoxGeometry(.001,u.optic?.0008:.0015,u.len*(u.optic?1.6:1.1)),new THREE.MeshBasicMaterial({color:u.optic?0xff5050:0x999999,depthTest:false}));ln.position.set(0,0,u.optic?0:u.muzzle+u.len/2);ln.renderOrder=8;scene.add(ln);ms.push(ln);
+  R.render(scene,cam);st.cv.getContext('2d').drawImage(R.domElement,0,0);scene.remove(g,...ms);
+  st.el.querySelector('.info').textContent=u.optic?`${u.len.toFixed(2)} m long, base ${(-u.bottom*100).toFixed(1)} cm under the sight line (red line; click to move it)`:`${u.len.toFixed(2)} m, muzzle ${u.muzzle.toFixed(2)}, top ${u.top.toFixed(3)}`;st.built=g;}
+document.getElementById('save').onclick=async()=>{const msg=document.getElementById('msg');msg.textContent='saving…';
+  for(const slot of Object.keys(S)){const g=build(slot);g.traverse(o=>{if(!o.isMesh)return;for(const mt of [].concat(o.material))if(!mt.transparent&&!(mt.alphaTest>0))for(const k of ['map','normalMap','roughnessMap','metalnessMap','aoMap','emissiveMap'])if(mt[k])mt[k].userData.mimeType='image/jpeg';});
+    const root=new THREE.Group();root.add(g);const glb=await new GLTFExporter().parseAsync(root,{binary:true,maxTextureSize:1024});
+    const r=await fetch(`../assets/guns/${slot}.glb`,{method:'PUT',body:glb});if(!r.ok){msg.textContent=`save failed (${r.status}): is the page served by tools/serve.py?`;return;}
+    log(`saved assets/guns/${slot}.glb (${(glb.byteLength/1e6).toFixed(1)} MB) ${JSON.stringify(g.userData)}`,'ok');}
+  msg.textContent='saved';window.__SAVED=true;};
+window.__GUNS=S;window.__READY=init();
+</script></body></html>
