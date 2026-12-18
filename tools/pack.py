@@ -2,13 +2,13 @@
 straight from disk (double-click). Browsers block a file:// page from reading other
 files, but they do run a plain <script> next to it, and pictures made from embedded
 data count as the page's own. The game loads pack.js only when opened from disk.
-Run after changing anything in assets/tex, assets/sky or assets/chars:
+Run after changing anything in assets/tex, sky, chars, props or guns:
     python3 tools/pack.py
 (tools/serve.py also reruns it after the Mixamo converter saves characters.)"""
 import base64, json, os
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-PARTS = (('tex', ('.jpg',)), ('sky', ('.hdr', '.jpg')), ('chars', ('.glb',)))
+PARTS = (('tex', ('.jpg',)), ('sky', ('.hdr', '.jpg')), ('chars', ('.glb',)), ('props', ('.glb',)), ('guns', ('.glb',)))
 
 
 def build():

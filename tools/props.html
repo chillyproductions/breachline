@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>BREACHLINE: prop converter</title>
+<style>body{background:#111;color:#ddd;font:13px/1.5 ui-monospace,monospace;padding:16px}h1{font-size:16px}.ok{color:#7d7}.bad{color:#f77}</style>
+<script type="importmap">{"imports":{"three":"https://unpkg.com/three@0.160.0/build/three.module.js","three/addons/":"https://unpkg.com/three@0.160.0/examples/jsm/"}}</script>
+</head><body>
+<h1>Poly Haven models (assets/polyhaven/&lt;id&gt;/&lt;id&gt;.gltf) → assets/props/props.glb</h1>
+<div>Open through <b>python3 tools/serve.py</b>. Each model is centred, put on the floor, turned so its front faces +Z, and saved as one node named after its id.</div>
+<pre id="log"></pre>
+<script type="module">
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js';
+import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
+import { SimplifyModifier } from 'three/addons/modifiers/SimplifyModifier.js';
+const logEl=document.getElementById('log');const log=(t,c='')=>{logEl.innerHTML+=`<span class="${c}">${t}</span>\n`;};
+// id: [turn (radians about Y) that makes the model's front face +Z, most triangles kept (the game repeats these many times; normal maps keep the fine detail)]
+const MODELS={Sofa_01:[0,3000],sofa_02:[0,2800],GothicBed_01:[0,7000],metal_office_desk:[0,3500],dining_table:[0,2000],CoffeeTable_01:[0,3000],drawer_cabinet:[0,4000],
+  wooden_crate_02:[0,1200],calathea_orbifolia_01:[0,9000],concrete_road_barrier_02:[0,1200],covered_car:[0,7000]};
+const load=u=>new Promise((res,rej)=>new GLTFLoader().load(u,res,undefined,rej));
+async function run(){
+  const root=new THREE.Group(),out={};
+  for(const [id,[turn,maxTris]] of Object.entries(MODELS)){
+    let g;try{g=await load(`../assets/polyhaven/${id}/${id}.gltf`);}catch(e){log('missing '+id,'bad');continue;}
+    const m=g.scene;m.rotation.y=turn;m.updateMatrixWorld(true);
+    // bake every mesh into the node's space so the saved model has one plain transform
+    const node=new THREE.Group();node.name=id;let tris=0;
+    let all=0;m.traverse(o=>{if(o.isMesh)all+=(o.geometry.index?o.geometry.index.count:o.geometry.attributes.position.count)/3;});const keep=Math.min(1,maxTris/all);
+    m.traverse(o=>{if(!o.isMesh)return;const geo=o.geometry.clone().applyMatrix4(o.matrixWorld);for(const k of Object.keys(geo.attributes))if(!['position','normal','uv'].includes(k))geo.deleteAttribute(k);
+      let mg=mergeVertices(geo);if(keep<1){const nv=mg.attributes.position.count;mg=new SimplifyModifier().modify(mg,Math.floor(nv*(1-keep)));}
+      tris+=(mg.index?mg.index.count:mg.attributes.position.count)/3;const mats=[].concat(o.material);
+      for(const mt of mats)for(const k of ['map','normalMap','roughnessMap','metalnessMap','aoMap'])if(mt[k])mt[k].userData.mimeType='image/jpeg';
+      node.add(new THREE.Mesh(mg,o.material));});
+    const box=new THREE.Box3().setFromObject(node),c=box.getCenter(new THREE.Vector3());
+    for(const k of node.children)k.geometry.translate(-c.x,-box.min.y,-c.z);
+    const s=box.getSize(new THREE.Vector3());out[id]=[s.x,s.y,s.z].map(v=>+v.toFixed(2));node.userData.size=out[id];
+    root.add(node);log(`${id.padEnd(26)} ${out[id].join(' × ')} m  ${Math.round(tris)} triangles, ${node.children.length} meshes`);
+  }
+  const glb=await new GLTFExporter().parseAsync(root,{binary:true,maxTextureSize:1024});
+  const r=await fetch('../assets/props/props.glb',{method:'PUT',body:glb});
+  if(!r.ok)throw new Error('save failed ('+r.status+'): is the page served by tools/serve.py?');
+  log(`saved assets/props/props.glb (${(glb.byteLength/1e6).toFixed(1)} MB)`,'ok');
+  return out;
+}
+window.__RESULT=run().catch(e=>{log(String(e),'bad');return {error:String(e)};});
+</script></body></html>

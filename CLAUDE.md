@@ -96,8 +96,21 @@ Match format: 3 rounds, swap sides, 3 rounds, then overtime. First to 4 wins.
   - Root motion is removed except on deaths. `trimDeath` cuts the walk-in from deaths like "walking to dying".
   - `tidyGeometry` groups faces by material and merges vertices. FBX meshes can switch material hundreds of times, which made 264 skinned meshes per soldier and a 2 s hitch.
   - It scales to 1.78 m and saves textures as JPEG, at most 1024 px.
-- `assets/mixamo/` holds the raw downloads (~125 MB). Don't deploy it: Mixamo's terms don't allow sharing the raw files, and the game only needs `assets/chars/`.
+- The raw downloads (~125 MB) are kept in `mixamo/` at the project root. The converter reads `assets/mixamo/`, so move them there while converting. Both paths are gitignored: Mixamo's terms don't allow sharing the raw files, and the game only needs `assets/chars/`.
 - Fallbacks when clips are missing: no crouch clips → procedural crouch (`R.crouchProc`: hips and knees bent, body lowered until the feet touch the floor); no `phone` → arms lowered with the phone in the right hand; no prone → whole-body tilt.
+
+## Deploy (GitHub Pages)
+- Live at https://chillyproductions.github.io/breachline/, from repo `chillyproductions/breachline`.
+  - Pages serves the root of `main`, so every push to `main` redeploys in about a minute.
+  - Paths must stay relative (`assets/...`), because the site lives under `/breachline/`.
+- Commits use the GitHub noreply email set in the repo's local git config.
+- `.gitignore` keeps these out of the public repo:
+  - `mixamo/` and `assets/mixamo/` (raw Mixamo downloads)
+  - `assets/pack.js` (generated; only used from disk)
+  - `assets/polyhaven/` (unused source models)
+  - zips
+- `.nojekyll` stops GitHub's Jekyll build from processing the files.
+- The players' browsers load Three.js and PeerJS from unpkg, and PeerJS uses the free public signaling server. There's no TURN relay, so players behind strict NATs may be unable to connect.
 
 ## Testing (built-in browser)
 - Serve the folder: `python3 tools/serve.py 8765` (static files, plus PUT for `assets/chars/*.glb` only), then open `localhost:8765/index.html`.
