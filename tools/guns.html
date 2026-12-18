@@ -21,7 +21,7 @@ const logEl=document.getElementById('log');const log=(t,c='')=>{logEl.innerHTML+
 // overall length in metres, and where the hands usually are, as a fraction of the length from the muzzle
 const SLOTS={carbine:{len:.9,grip:.66,fore:.32},dmr:{len:1.08,grip:.66,fore:.33},smg:{len:.68,grip:.6,fore:.25},shotgun:{len:1.02,grip:.66,fore:.33},pistol:{len:.2,grip:.8,fore:.8},
   // sights: assets/sketchfab/optics/<dot|acog>/ → assets/guns/optic_<dot|acog>.glb, centred on their sight line
-  optic_dot:{len:.09,optic:1,dir:'optics/dot'},optic_acog:{len:.16,optic:1,dir:'optics/acog'}};
+  optic_dot:{len:.1,optic:1,dir:'optics/dot'},optic_acog:{len:.16,optic:1,dir:'optics/acog'}};
 const src=slot=>'../assets/sketchfab/'+(SLOTS[slot].dir||'guns/'+slot);
 const R=new THREE.WebGLRenderer({antialias:true,preserveDrawingBuffer:true});R.setSize(520,260);R.outputColorSpace=THREE.SRGBColorSpace;
 const scene=new THREE.Scene();scene.add(new THREE.HemisphereLight(0xffffff,0x444444,2.2));const dl=new THREE.DirectionalLight(0xffffff,2);dl.position.set(2,3,1);scene.add(dl);
@@ -75,15 +75,16 @@ function auto(slot){const st=S[slot];const v=verts(st);const bb=new THREE.Box3()
 function autoOptic(slot,v){const st=S[slot];st.flipEnds=st.flipUp=false;glass(slot);
   const prof=()=>{const P=v.map(p=>p.clone().applyMatrix4(basis(st))),b=new THREE.Box3().setFromPoints(P);return slices(P,b.min.z,b.max.z-b.min.z,40);};
   // the slimmest slice is bare tube: its middle is the sight line. The mount sticks out farthest from it, so that side is down
-  let {lo,hi}=prof(),k=-1;for(let i=0;i<40;i++)if(lo[i]<1e8&&(k<0||hi[i]-lo[i]<hi[k]-lo[k]))k=i;const c=(lo[k]+hi[k])/2;
+  let {lo,hi}=prof(),k=-1;for(let i=0;i<40;i++)if(lo[i]<1e8&&(k<0||hi[i]-lo[i]<hi[k]-lo[k]))k=i;const lb=lensBox(st,basis(st)),c=lb?(lb.min.y+lb.max.y)/2:(lo[k]+hi[k])/2;
   if(Math.max(...hi)-c>c-Math.min(...lo.filter(x=>x<1e8)))st.flipUp=true;
   // the objective (front) ring stands taller than the eyepiece: compare the tops only, the mount can run to either end
   ({lo,hi}=prof());const top=(i0,i1)=>Math.max(...hi.slice(i0,i1));if(top(35,40)>top(0,5))st.flipEnds=true;}
 const GLASS=new THREE.MeshStandardMaterial({name:'lens',color:0x9fc4d8,roughness:.05,metalness:.3,transparent:true,opacity:.18,depthWrite:false});
+function lensBox(st,m){const b=new THREE.Box3();for(const p of st.parts)if(p.on&&p.mat===GLASS)b.union(new THREE.Box3().setFromBufferAttribute(p.geo.attributes.position).applyMatrix4(m));return b.isEmpty()?null:b;}
 function glass(slot){// lenses must be see-through: by name, or a thin plate across the sight line
   const st=S[slot],m=basis(st),all=new THREE.Box3();const bx=st.parts.map(p=>{const b=new THREE.Box3().setFromBufferAttribute(p.geo.attributes.position).applyMatrix4(m);all.union(b);return b;});const W=all.getSize(new THREE.Vector3());
   st.parts.forEach((p,i)=>{const z=bx[i].getSize(new THREE.Vector3()),nm=(p.name+' '+[].concat(p.mat).map(x=>x.name).join(' ')).toLowerCase();
-    const plate=z.z<.2*Math.min(z.x,z.y)&&z.x>.3*W.x&&z.y>.15*W.y;if(/glass|lens|reflect/.test(nm)||plate){if(p.mat!==GLASS){p.orig=p.mat;p.mat=GLASS;log(`${slot}: ${p.name} is a lens: made see-through`);}}});}
+    const plate=z.z<.2*Math.min(z.x,z.y)&&z.x>.3*W.x&&z.y>.15*W.y;if(/glass|lens|reflect|holo|window/.test(nm)||plate){if(p.mat!==GLASS){p.orig=p.mat;p.mat=GLASS;log(`${slot}: ${p.name} is a lens: made see-through`);}}});}
 function basis(st){// rotation taking the model's long axis to -Z and its height axis to +Y
   const e=[new THREE.Vector3(1,0,0),new THREE.Vector3(0,1,0),new THREE.Vector3(0,0,1)];
   let zA=e[st.axL].clone().multiplyScalar(st.flipEnds?1:-1),yA=e[st.axH].clone().multiplyScalar(st.flipUp?-1:1);
@@ -93,7 +94,7 @@ function basis(st){// rotation taking the model's long axis to -Z and its height
 function layoutOptic(slot){const st=S[slot],cfg=SLOTS[slot];const m=basis(st);const P=verts(st).map(p=>p.applyMatrix4(m));const bb=new THREE.Box3().setFromPoints(P);
   const s=cfg.len/(bb.max.z-bb.min.z);P.forEach(p=>p.multiplyScalar(s));bb.min.multiplyScalar(s);bb.max.multiplyScalar(s);const L=bb.max.z-bb.min.z,cx=(bb.min.x+bb.max.x)/2,cz=(bb.min.z+bb.max.z)/2;
   // sight line: the middle of the front (objective) ring, unless clicked
-  const N=40,{lo,hi}=slices(P,bb.min.z,L,N);let a=1e9,b=-1e9;for(let i=0;i<3;i++){a=Math.min(a,lo[i]);b=Math.max(b,hi[i]);}const axis=st.axisY!=null?st.axisY:(a+b)/2;
+  const N=40,{lo,hi}=slices(P,bb.min.z,L,N);let a=1e9,b=-1e9;for(let i=0;i<3;i++){a=Math.min(a,lo[i]);b=Math.max(b,hi[i]);}const lb=lensBox(st,m);const axis=st.axisY!=null?st.axisY:lb?(lb.min.y+lb.max.y)/2*s:(a+b)/2;// the middle of the glass, else of the front ring
   const T=new THREE.Matrix4().makeTranslation(-cx,-axis,-cz).multiply(new THREE.Matrix4().makeScale(s,s,s)).multiply(m);
   return {T,axis,front:bb.min.z-cz,back:bb.max.z-cz,top:bb.max.y-axis,bottom:bb.min.y-axis,len:L};}
 function layout(slot){const st=S[slot],cfg=SLOTS[slot];const m=basis(st);const P=verts(st).map(p=>p.applyMatrix4(m));const bb=new THREE.Box3().setFromPoints(P);
