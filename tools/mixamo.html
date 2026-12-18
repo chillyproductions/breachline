@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>BREACHLINE: Mixamo converter</title>
+<style>body{background:#111;color:#ddd;font:13px/1.5 ui-monospace,monospace;padding:16px}h1{font-size:16px}.ok{color:#7d7}.bad{color:#f77}</style>
+<script type="importmap">{"imports":{"three":"https://unpkg.com/three@0.160.0/build/three.module.js","three/addons/":"https://unpkg.com/three@0.160.0/examples/jsm/"}}</script>
+</head><body>
+<h1>Mixamo → assets/chars/soldier0.glb, soldier1.glb</h1>
+<div>Open through <b>python3 tools/serve.py</b>. Characters (FBX, with skin) go in <b>assets/mixamo/chars/</b>, one per team in name order;
+animations (FBX, without skin) in <b>assets/mixamo/anims/</b>. File names pick the slot (idle, walk/run/crouch + forward/back/left/right, sprint, prone, death, texting/phone).</div>
+<pre id="log"></pre>
+<script type="module">
+import * as THREE from 'three';
+import { FBXLoader } from 'three/addons/loaders/FBXLoader.js';
+import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js';
+import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
+const logEl=document.getElementById('log');const log=(t,c='')=>{logEl.innerHTML+=`<span class="${c}">${t}</span>\n`;};
+const HEIGHT=1.78;// metres, matches the game's hitboxes
+async function list(dir){const r=await fetch(dir);if(!r.ok)return [];const h=await r.text();
+  return [...h.matchAll(/href="([^"]+\.fbx)"/gi)].map(m=>decodeURIComponent(m[1])).sort();}
+export function slot(file){
+  const n=file.toLowerCase().replace(/\.fbx$/,'').replace(/[_\-.]+/g,' ');
+  if(/turn|jump|reload|fire|shoot|throw|hit|land|fall/.test(n)&&!/death|dying/.test(n))return null;
+  const dir=/forward|\bfwd\b/.test(n)?'f':/back/.test(n)?'b':/\bleft\b/.test(n)?'l':/\bright\b/.test(n)?'r':'f';
+  if(/death|dying|dies/.test(n))return 'death';
+  if(/text|phone|cell/.test(n))return 'phone';
+  if(/prone|crawl/.test(n))return /idle/.test(n)?'prone_idle':'prone_f';
+  if(/crouch/.test(n))return /idle/.test(n)?'crouch_idle':'crouch_'+dir;
+  if(/sprint/.test(n))return 'sprint';
+  if(/\brun/.test(n))return 'run_'+dir;
+  if(/walk|strafe/.test(n))return 'walk_'+dir;
+  if(/idle/.test(n))return 'idle';
+  return null;
+}
+const norm=n=>n.replace(/^mixamorig\d*:?/,'mixamorig');
+function loadFBX(url){return new Promise((res,rej)=>new FBXLoader().load(url,res,undefined,rej));}
+async function texReady(obj){// FBXLoader sets texture.image only once the file has decoded: poll until every map has one
+  const maps=[];obj.traverse(o=>{if(o.isMesh)for(const m of [].concat(o.material))for(const k of ['map','normalMap'])if(m[k])maps.push(m[k]);});
+  for(let t=0;t<300&&maps.some(x=>!(x.image&&x.image.width));t++)await new Promise(r=>setTimeout(r,100));
+  obj.traverse(o=>{if(o.isMesh)for(const m of [].concat(o.material))for(const k of ['map','normalMap'])if(m[k]&&!(m[k].image&&m[k].image.width)){log(`texture ${m[k].name} of ${m.name} never loaded: left out`,'bad');m[k]=null;}});}
+// FBX meshes can switch material every few faces: the exporter would then write hundreds of meshes
+// (one skeleton each, very slow to draw). Put each material's faces together, then share duplicate vertices.
+function tidyGeometry(mesh){
+  const g=mesh.geometry,nm=[].concat(mesh.material).length,n=g.index?g.index.count:g.attributes.position.count,get=g.index?(i=>g.index.getX(i)):(i=>i);
+  const groups=g.groups.length?g.groups:[{start:0,count:n,materialIndex:0}],per=Array.from({length:nm},()=>[]);
+  for(const gr of groups){const L=per[Math.min(gr.materialIndex||0,nm-1)];for(let i=gr.start,e=Math.min(n,gr.start+gr.count);i<e;i++)L.push(get(i));}
+  const idx=new Uint32Array(per.reduce((a,L)=>a+L.length,0));let o=0;for(const L of per){idx.set(L,o);o+=L.length;}
+  g.setIndex(new THREE.BufferAttribute(idx,1));g.clearGroups();
+  const before=g.attributes.position.count,m=mergeVertices(g);m.clearGroups();o=0;per.forEach((L,k)=>{if(L.length)m.addGroup(o,L.length,k);o+=L.length;});
+  mesh.geometry=m;return {groups:groups.length,before,after:m.attributes.position.count};
+}
+function prepChar(obj){
+  obj.traverse(o=>{if(o.isSkinnedMesh){const r=tidyGeometry(o);log(`  ${o.name}: ${r.groups} material runs → ${o.geometry.groups.length||1}, ${r.before} → ${r.after} vertices`);}});
+  obj.traverse(o=>{if(o.isBone||o.name)o.name=norm(o.name);
+    if(o.isMesh){o.material=[].concat(o.material).map(m=>new THREE.MeshStandardMaterial({name:m.name,map:m.map||null,normalMap:m.normalMap||null,color:m.map?0xffffff:(m.color||new THREE.Color(0x777777)),roughness:.85,metalness:0}));
+      if(o.material.length===1)o.material=o.material[0];}});
+  obj.traverse(o=>{if(o.isMesh)for(const m of [].concat(o.material))for(const k of ['map','normalMap'])if(m[k])m[k].userData.mimeType='image/jpeg';});// JPEG, not PNG: several times smaller
+  obj.animations=[];obj.updateMatrixWorld(true);
+  const box=new THREE.Box3().setFromObject(obj),h=box.max.y-box.min.y,s=HEIGHT/h;
+  obj.scale.multiplyScalar(s);obj.position.y-=box.min.y*s;obj.updateMatrixWorld(true);
+  return {h,s};
+}
+// root motion of a clip in the file's units: Mixamo characters face +Z, their left is +X
+function motion(clip){const t=clip.tracks.find(t=>/Hips\.position$/.test(t.name));if(!t)return {dx:0,dz:0,d:0};const v=t.values,n=v.length/3;
+  const dx=v[3*n-3]-v[0],dz=v[3*n-1]-v[2];return {dx,dz,d:Math.hypot(dx,dz),track:t};}
+// clips downloaded without "In Place": direction and gait come from how far they travel
+function motionSlot(s,file,m,dur){
+  if(!s||!/^(walk|run|crouch)_/.test(s)||m.d/dur<30)return s;// under 0.3 m/s counts as in place: trust the name
+  const dir=Math.abs(m.dz)>=Math.abs(m.dx)?(m.dz>0?'f':'b'):(m.dx>0?'l':'r');
+  let gait=s.split('_')[0];if(/strafe/i.test(file)&&!/walk|run/i.test(file))gait=m.d/dur>180?'run':'walk';
+  return gait+'_'+dir;}
+function prepClip(clip,name,keepRoot){
+  const tracks=[];
+  for(const t of clip.tracks){const [node,prop]=t.name.split('.');const nn=norm(node);
+    if(prop==='quaternion'){const c=t.clone();c.name=nn+'.quaternion';tracks.push(c);}
+    else if(prop==='position'&&/Hips$/.test(nn)){const c=t.clone();c.name=nn+'.position';const v=c.values,x0=v[0],z0=v[2];
+      for(let i=0;i<v.length;i+=3){if(keepRoot){v[i]-=x0;v[i+2]-=z0;}else{v[i]=x0;v[i+2]=z0;}}tracks.push(c);}}// keep the bob; root motion only for deaths
+  return new THREE.AnimationClip(name,clip.duration,tracks);
+}
+// deaths that start with a walk ("walking to dying"): start half a second before the hips drop
+function trimDeath(clip){const t=clip.tracks.find(t=>/Hips\.position$/.test(t.name));if(!t)return clip;const v=t.values,y0=v[1];
+  for(let i=0;i<t.times.length;i++)if(v[3*i+1]<y0*.88){const st=Math.max(0,t.times[i]-.5);if(st<.1)return clip;
+    const fps=30;return THREE.AnimationUtils.subclip(clip,clip.name,Math.round(st*fps),Math.round(clip.duration*fps)+1,fps);}
+  return clip;}
+async function save(name,obj,clips){
+  const glb=await new GLTFExporter().parseAsync(obj,{binary:true,animations:clips,maxTextureSize:1024});
+  const r=await fetch('../assets/chars/'+name,{method:'PUT',body:glb});
+  if(!r.ok)throw new Error('save failed ('+r.status+'): is the page served by tools/serve.py?');
+  log(`saved assets/chars/${name} (${(glb.byteLength/1e6).toFixed(1)} MB, ${clips.length} clips)`,'ok');
+}
+async function run(){
+  const chars=await list('../assets/mixamo/chars/'),anims=await list('../assets/mixamo/anims/');
+  if(!chars.length){log('no characters in assets/mixamo/chars/','bad');return {error:'no chars'};}
+  // load every animation, then pick one file per slot: for idle prefer an aiming idle, otherwise the shortest (plainest) name
+  const loaded=[];
+  for(const f of anims){const s0=slot(f);if(!s0){log('skip  '+f);continue;}
+    const o=await loadFBX('../assets/mixamo/anims/'+encodeURIComponent(f));if(!o.animations.length){log('no animation in '+f,'bad');continue;}
+    const c=o.animations[0],m=motion(c);loaded.push({f,clip:c,m,s:motionSlot(s0,f,m,c.duration)});}
+  const pick={},deaths=[];
+  for(const L of loaded.sort((a,b)=>a.f.length-b.f.length)){
+    if(L.s==='death'){deaths.push(L);continue;}
+    if(!pick[L.s]||(L.s==='idle'&&/aim/i.test(L.f)&&!/aim/i.test(pick[L.s].f)))pick[L.s]=L;}
+  for(const L of loaded)if(L.s!=='death'&&pick[L.s]!==L)log(`skip  ${L.f} (${L.s} already has ${pick[L.s].f})`);
+  // character scale first: strides are stored in metres
+  const c0=await loadFBX('../assets/mixamo/chars/'+encodeURIComponent(chars[0]));c0.updateMatrixWorld(true);
+  const b0=new THREE.Box3().setFromObject(c0),unit=HEIGHT/(b0.max.y-b0.min.y);
+  const clips=[];
+  for(const [s,L] of Object.entries(pick)){const stride=L.m.d*unit;// metres per loop, used to match the feet to the ground speed
+    const name=stride>.2&&s!=='idle'?s+'~'+stride.toFixed(2):s;clips.push(prepClip(L.clip,name,false));
+    log(`${s.padEnd(12)} ← ${L.f}${stride>.2?`  (${(stride/L.clip.duration).toFixed(1)} m/s)`:''}`);}
+  deaths.forEach((L,i)=>{const n=i?'death'+(i+1):'death';clips.push(prepClip(trimDeath(L.clip),n,true));log(`${n.padEnd(12)} ← ${L.f}`);});
+  if(!clips.find(c=>c.name==='idle')){log('need an idle animation (file name containing "idle")','bad');return {error:'no idle'};}
+  const out=[];
+  for(const [i,f] of chars.slice(0,2).entries()){const o=await loadFBX('../assets/mixamo/chars/'+encodeURIComponent(f));await texReady(o);
+    const {h}=prepChar(o);let skinned=0;o.traverse(c=>{if(c.isSkinnedMesh)skinned++;});
+    log(`team ${i} character ← ${f} (height ${h.toFixed(0)} units, ${skinned} skinned meshes)`);
+    await save('soldier'+i+'.glb',o,i===0?clips:[]);out.push(f);}
+  log('done: reload the game','ok');
+  return {chars:out,slots:clips.map(c=>c.name)};
+}
+window.__RESULT=run().catch(e=>{log(String(e),'bad');return {error:String(e)};});
+</script></body></html>
